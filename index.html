@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>티처블 머신 - 아두이노 RGB 제어</title>
+  <!-- TensorFlow.js 및 Teachable Machine 공식 라이브러리 -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+  <style>
+    body {
+      font-family: 'Malgun Gothic', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+      background-color: #f4f6f9;
+      color: #333;
+    }
+    .container {
+      background: white;
+      padding: 30px;
+      border-radius: 16px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+      text-align: center;
+      max-width: 420px;
+      width: 90%;
+    }
+    h2 {
+      margin-top: 0;
+      font-size: 1.3rem;
+    }
+    .btn-group {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      margin-bottom: 20px;
+    }
+    button {
+      padding: 10px 16px;
+      font-size: 14px;
+      font-weight: bold;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    #connect-btn {
+      background-color: #2563eb;
+      color: white;
+    }
+    #connect-btn:hover { background-color: #1d4ed8; }
+    #connect-btn.connected { background-color: #16a34a; }
+    
+    #start-btn {
+      background-color: #4b5563;
+      color: white;
+    }
+    #start-btn:hover { background-color: #374151; }
+
+    #webcam-container {
+      margin: 15px auto;
+      width: 240px;
+      height: 240px;
+      background-color: #e5e7eb;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #label-container {
+      margin-top: 15px;
+      font-size: 15px;
+      line-height: 1.6;
+    }
+    .status-badge {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-weight: bold;
+      font-size: 14px;
+      background-color: #e5e7eb;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <h2>손동작 인식 RGB LED 제어</h2>
+    
+    <div class="btn-group">
+      <button id="connect-btn" onclick="connectArduino()">1. 아두이노 연결</button>
+      <button id="start-btn" onclick="init()">2. 웹캠 및 AI 시작</button>
+    </div>
+
+    <div id="webcam-container">웹캠 대기 중</div>
+    <div id="label-container"></div>
+    <div id="send-status" class="status-badge">전송 신호: 없음</div>
+  </div>
+
+  <script>
+    // 티처블 머신 모델 URL
+    const URL = "https://teachablemachine.withgoogle.com/models/RDftQVlrI6/";
+
+    let model, webcam, labelContainer, maxPredictions;
+    let port, writer;
+    let lastSent = "";
+
+    // 1. 아두이노 시리얼 포트 연결 (Web Serial API)
+    async function connectArduino() {
+      if (!("serial" in navigator)) {
+        alert("이 브라우저는 시리얼 통신을 지원하지 않습니다. 크롬(Chrome)이나 엣지(Edge)를 사용하세요.");
+        return;
+      }
+
+      try {
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 9600 }); // 아두이노 Serial.begin(9600)과 동일
+
+        const textEncoder = new TextEncoderStream();
+        textEncoder.readable.pipeTo(port.writable);
+        writer = textEncoder.writable.getWriter();
+
+        const btn = document.getElementById("connect-btn");
+        btn.innerText = "아두이노 연결됨";
+        btn.classList.add("connected");
+      } catch (err) {
+        console.error("연결 실패:", err);
+        alert("아두이노 연결에 실패했습니다. 아두이노 IDE의 시리얼 모니터가 닫혀 있는지 확인하세요.");
+      }
+    }
+
+    // 2. 티처블 머신 모델 로드 및 웹캠 실행
+    async function init() {
+      const startBtn = document.getElementById("start-btn");
+      startBtn.innerText = "로딩 중...";
+      startBtn.disabled = true;
+
+      const modelURL = URL + "model.json";
+      const metadataURL = URL + "metadata.json";
+
+      model = await tmImage.load(modelURL, metadataURL);
+      maxPredictions = model.getTotalClasses();
+
+      // 웹캠 설정 (좌우 반전: true)
+      webcam = new tmImage.Webcam(240, 240, true);
+      await webcam.setup();
+      await webcam.play();
+      window.requestAnimationFrame(loop);
+
+      const webcamContainer = document.getElementById("webcam-container");
+      webcamContainer.innerHTML = "";
+      webcamContainer.appendChild(webcam.canvas);
+
+      labelContainer = document.getElementById("label-container");
+      labelContainer.innerHTML = "";
+      for (let i = 0; i < maxPredictions; i++) {
+        labelContainer.appendChild(document.createElement("div"));
+      }
+
+      startBtn.innerText = "실행 중";
+    }
+
+    async function loop() {
+      webcam.update();
+      await predict();
+      window.requestAnimationFrame(loop);
+    }
+
+    // 3. 추론 및 아두이노 신호 전송
+    async function predict() {
+      const prediction = await model.predict(webcam.canvas);
+      let highestProb = 0;
+      let bestClass = "";
+
+      for (let i = 0; i < maxPredictions; i++) {
+        const className = prediction[i].className;
+        const probability = prediction[i].probability;
+        labelContainer.childNodes[i].innerHTML = `${className}: <b>${(probability * 100).toFixed(1)}%</b>`;
+
+        if (probability > highestProb) {
+          highestProb = probability;
+          bestClass = className;
+        }
+      }
+
+      // 신뢰도가 80%(0.8) 이상일 때 신호 결정
+      if (highestProb >= 0.8) {
+        let signal = "";
+        let colorText = "";
+        let badgeColor = "#e5e7eb";
+        let textColor = "#333";
+
+        if (bestClass === "손바닥") {
+          signal = "R";
+          colorText = "빨강 (R)";
+          badgeColor = "#ef4444";
+          textColor = "white";
+        } else if (bestClass === "주먹") {
+          signal = "G";
+          colorText = "초록 (G)";
+          badgeColor = "#22c55e";
+          textColor = "white";
+        } else if (bestClass === "없음") {
+          signal = "B";
+          colorText = "파랑 (B)";
+          badgeColor = "#3b82f6";
+          textColor = "white";
+        }
+
+        // 이전과 다른 상태일 때만 아두이노로 전송
+        if (signal !== "" && signal !== lastSent) {
+          lastSent = signal;
+          
+          const statusBadge = document.getElementById("send-status");
+          statusBadge.innerText = `현재 LED 상태: ${colorText}`;
+          statusBadge.style.backgroundColor = badgeColor;
+          statusBadge.style.color = textColor;
+
+          if (writer) {
+            await writer.write(signal);
+          }
+        }
+      }
+    }
+  </script>
+</body>
+</html>
